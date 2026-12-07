@@ -1,0 +1,52 @@
+# Local requirements / planning notes (kept locally, not published)
+需求.md
+
+# Local model weights, OpenVINO GPU shader cache, and local path overrides
+models/
+models.config.json
+*.onnx
+*.bin
+*.blob
+*.pt
+*.pth
+*.safetensors
+
+# Local SQLite database & user meeting records
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite*
+
+# Benchmark outputs & downloaded audio datasets
+reports/*.json
+benchmarks/datasets/
+benchmarks/*.wav
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+
+# Environment & OS files
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

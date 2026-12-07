@@ -1,0 +1,39 @@
+{
+  "models_dir": "./models",
+  "paths": {
+    "vad": "vad/silero_vad.onnx",
+    "denoiser": "denoiser/gtcrn_simple.onnx",
+    "diarizer": "diarization/campplus_fp32.onnx",
+    "diarizer_secondary": "diarization/eres2net_en.onnx",
+    "asr_draft": "asr/sensevoice-int8",
+    "asr_en": "asr/whisper-large-v3-turbo-int4-ov",
+    "asr_zh": "asr/qwen3-asr-0.6b-int8",
+    "nmt_draft_zh_en": "nmt/opus-mt-zh-en-ct2-int8",
+    "nmt_draft_en_zh": "nmt/opus-mt-en-zh-ct2-int8",
+    "nmt_fast": "nmt/hy-mt1.5-1.8b-int4-ov",
+    "nmt_quality": "nmt/qwen3-8b-int4-ov",
+    "ov_cache": ".ov_cache"
+  },
+  "modules": {
+    "enable_vad_gating": true,
+    "enable_gtcrn": true,
+    "enable_diarization": true,
+    "enable_dual_speaker_ensemble": true,
+    "enable_whisper_ov": true,
+    "enable_qwen3_asr": true,
+    "enable_hymt": true,
+    "enable_qwen3_nmt": true,
+    "enable_tm": true,
+    "enable_glossary": true,
+    "enable_incremental": true
+  },
+  "hardware": {
+    "device_whisper": "AUTO",
+    "device_nmt": "AUTO",
+    "asr_threads": 6,
+    "qwen3_asr_threads": 5,
+    "nmt_threads": 4,
+    "embed_threads": 2,
+    "vad_threads": 1
+  }
+}
