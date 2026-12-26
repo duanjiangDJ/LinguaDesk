@@ -11,11 +11,12 @@ models.config.json
 *.pth
 *.safetensors
 
-# Local SQLite database & user meeting records
+# Local SQLite database, user meeting records & compiled native helpers
 data/*.db
 data/*.db-wal
 data/*.db-shm
 data/*.sqlite*
+data/bin/
 
 # Benchmark outputs & downloaded audio datasets
 reports/*.json

@@ -14,7 +14,7 @@ from typing import Any, Iterable, Iterator, Sequence
 import numpy as np
 
 from .asr import TimeFixture, TwoPassAsrEngine
-from .config import PipelineConfig
+from .config import PipelineConfig, is_apple_silicon
 from .contracts import (
     FRAME_MS,
     FRAME_N,
@@ -268,13 +268,14 @@ class PipelineOrchestrator:
         self._load_stage: str = "starting" if self.defer_heavy_models else "ready"
         self._load_current: str = "准备加载模型…" if self.defer_heavy_models else ""
         self._load_error: str = ""
+        gpu_label = "Metal" if is_apple_silicon() else "GPU"
         self._load_steps: list[dict[str, Any]] = [
             {"id": "frontend", "label": "语音检测与声纹", "device": "CPU", "status": "pending" if self.defer_heavy_models else "done", "ms": 0.0, "weight": 8},
             {"id": "draft", "label": "实时草稿引擎", "device": "CPU", "status": "pending" if self.defer_heavy_models else "done", "ms": 0.0, "weight": 12},
-            {"id": "whisper_ov", "label": "Whisper 英文识别", "device": "GPU", "status": "pending" if self.defer_heavy_models else "done", "ms": 0.0, "weight": 18},
+            {"id": "whisper_ov", "label": "Whisper 英文识别", "device": gpu_label, "status": "pending" if self.defer_heavy_models else "done", "ms": 0.0, "weight": 18},
             {"id": "qwen3_asr", "label": "Qwen3 语音识别", "device": "CPU", "status": "pending" if self.defer_heavy_models else "done", "ms": 0.0, "weight": 17},
-            {"id": "hymt", "label": "HY-MT 翻译模型", "device": "GPU", "status": "pending" if self.defer_heavy_models else "done", "ms": 0.0, "weight": 15},
-            {"id": "qwen3_nmt", "label": "Qwen3 翻译模型", "device": "GPU", "status": "pending" if self.defer_heavy_models else "done", "ms": 0.0, "weight": 30},
+            {"id": "hymt", "label": "HY-MT 翻译模型", "device": gpu_label, "status": "pending" if self.defer_heavy_models else "done", "ms": 0.0, "weight": 15},
+            {"id": "qwen3_nmt", "label": "Qwen3 翻译模型", "device": gpu_label, "status": "pending" if self.defer_heavy_models else "done", "ms": 0.0, "weight": 30},
         ]
 
         if not self.defer_heavy_models:
@@ -289,6 +290,33 @@ class PipelineOrchestrator:
         self._hotwords: list[str] = []
         self._glossary: list[dict] = []
         self._rebuild_optimizations()
+
+    def _load_whisper_refiner(self) -> Any:
+        ov_dir = self.config.paths.asr_en
+        try:
+            from .asr_whisper_ov import get_openvino_whisper
+
+            if ov_dir.is_dir():
+                eng = get_openvino_whisper(ov_dir)
+                if eng is not None:
+                    return eng
+        except Exception:
+            pass
+        try:
+            from .asr_whisper_mlx import get_mlx_whisper
+
+            for cand in (
+                ov_dir,
+                self.model_dir / "asr" / "whisper-large-v3-turbo-mlx",
+                self.model_dir / "asr" / "whisper-large-v3-turbo-mlx-4bit",
+            ):
+                if cand.is_dir():
+                    eng = get_mlx_whisper(cand)
+                    if eng is not None:
+                        return eng
+        except Exception:
+            pass
+        return None
 
     def _init_eager_models(self) -> None:
         if self.use_gtcrn:
@@ -310,14 +338,7 @@ class PipelineOrchestrator:
                 self._whisper_asr = None
         if self.asr_backend in ("sensevoice", "auto", "hybrid"):
             if self.config.modules.enable_whisper_ov:
-                try:
-                    from .asr_whisper_ov import get_openvino_whisper
-
-                    ov_dir = self.config.paths.asr_en
-                    if ov_dir.is_dir():
-                        self._whisper_ov = get_openvino_whisper(ov_dir)
-                except Exception:
-                    self._whisper_ov = None
+                self._whisper_ov = self._load_whisper_refiner()
             if self.config.modules.enable_qwen3_asr:
                 try:
                     from .asr_qwen3 import get_qwen3_asr
@@ -331,6 +352,16 @@ class PipelineOrchestrator:
                     self._qwen3_asr = None
 
     def _rebuild_optimizations(self) -> None:
+        whisper_opt = None
+        if self._whisper_ov is not None:
+            whisper_opt = (
+                "whisper_v3_turbo_mlx_metal"
+                if getattr(self._whisper_ov, "device", "") == "Metal"
+                else "whisper_v3_turbo_openvino_gpu"
+            )
+        llm_opt = None
+        if self.nmt_backend in ("auto", "hymt"):
+            llm_opt = "qwen3_8b_or_hymt_mlx_metal" if is_apple_silicon() else "qwen3_8b_or_hymt_openvino_int4"
         opts = [
             "vad_silence_gating" if self.enable_vad_gating else None,
             "fused_simd_block_frontend",
@@ -348,8 +379,8 @@ class PipelineOrchestrator:
             "hotword_post_correction",
             "two_pass_asr",
             "qwen3_asr_0.6b_zh_en" if self._qwen3_asr is not None else None,
-            "whisper_v3_turbo_openvino_gpu" if self._whisper_ov is not None else None,
-            "qwen3_8b_or_hymt_openvino_int4" if self.nmt_backend in ("auto", "hymt") else None,
+            whisper_opt,
+            llm_opt,
             "thread_quota",
         ]
         self.optimizations = [o for o in opts if o]
@@ -460,15 +491,12 @@ class PipelineOrchestrator:
                 errors.append(f"draft: {exc}")
                 self._set_step("draft", "error", ms=(time.perf_counter() - t0) * 1000.0)
 
-            # 3. Whisper-large-v3-turbo INT4
+            # 3. Whisper-large-v3-turbo (OpenVINO GPU or Apple Silicon MLX Metal)
             self._set_step("whisper_ov", "loading", current="正在加载 Whisper 英文识别模型…")
             t0 = time.perf_counter()
             try:
-                ov_dir = self.config.paths.asr_en
-                if self.config.modules.enable_whisper_ov and self.asr_backend in ("sensevoice", "auto", "hybrid") and ov_dir.is_dir():
-                    from .asr_whisper_ov import get_openvino_whisper
-
-                    self._whisper_ov = get_openvino_whisper(ov_dir)
+                if self.config.modules.enable_whisper_ov and self.asr_backend in ("sensevoice", "auto", "hybrid"):
+                    self._whisper_ov = self._load_whisper_refiner()
                     self._set_step(
                         "whisper_ov",
                         "done" if self._whisper_ov is not None else "skipped",

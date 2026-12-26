@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,31 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MODELS_DIR = ROOT / "models"
+
+
+def _is_apple_silicon() -> bool:
+    return sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64")
+
+
+def _detect_macos_p_cores() -> int:
+    """Return Apple Silicon performance core count (4 on base M2, 6-8 on M2 Pro/Max)."""
+    if sys.platform != "darwin":
+        return 5
+    try:
+        res = subprocess.run(
+            ["sysctl", "-n", "hw.perflevel0.physicalcpu"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        val = int((res.stdout or "").strip())
+        if val >= 2:
+            return max(2, min(8, val))
+    except Exception:
+        pass
+    return 4
 
 
 @dataclass(frozen=True)
@@ -207,6 +233,48 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
             "huggingface": "OpenVINO/Qwen3-8B-int4-cw-ov",
         },
     ),
+    "whisper_mlx": ModelSpec(
+        key="whisper_mlx",
+        config_key="asr_en",
+        preset="macos_sota",
+        default_rel="asr/whisper-large-v3-turbo-mlx",
+        size_hint="~1.60 GB",
+        hardware="Apple Silicon MLX (Metal GPU)",
+        license="MIT",
+        kind="hf_or_ms",
+        source={
+            "huggingface": "mlx-community/whisper-large-v3-turbo",
+            "modelscope": "mlx-community/whisper-large-v3-turbo",
+        },
+    ),
+    "hymt_mlx": ModelSpec(
+        key="hymt_mlx",
+        config_key="nmt_fast",
+        preset="macos_sota",
+        default_rel="nmt/hy-mt1.5-1.8b-4bit-mlx",
+        size_hint="~1.05 GB",
+        hardware="Apple Silicon MLX (Metal GPU)",
+        license="Tencent-HY-MT",
+        kind="hf_or_ms",
+        source={
+            "huggingface": "mlx-community/HY-MT1.5-1.8B-4bit",
+            "modelscope": "mlx-community/HY-MT1.5-1.8B-4bit",
+        },
+    ),
+    "qwen3_8b_mlx": ModelSpec(
+        key="qwen3_8b_mlx",
+        config_key="nmt_quality",
+        preset="macos_sota",
+        default_rel="nmt/qwen3-8b-4bit-mlx",
+        size_hint="~4.60 GB",
+        hardware="Apple Silicon MLX (Metal GPU >= 16 GB RAM)",
+        license="Apache-2.0",
+        kind="hf_or_ms",
+        source={
+            "huggingface": "mlx-community/Qwen3-8B-4bit",
+            "modelscope": "mlx-community/Qwen3-8B-4bit",
+        },
+    ),
 }
 
 
@@ -253,9 +321,11 @@ def _download_modelscope_repo(repo: str, dst: Path, *, ignore_prefixes: tuple[st
         data = json.loads(resp.read().decode("utf-8"))
     files = [
         f
-        for f in data.get("Data", {}).get("Files", [])
+        for f in (data.get("Data") or {}).get("Files") or []
         if f.get("Type") == "blob" and not any(f["Path"].startswith(p) for p in ignore_prefixes)
     ]
+    if not files:
+        raise RuntimeError(f"ModelScope repo {repo} returned no downloadable files")
     total_mb = sum(f.get("Size", 0) for f in files) / 1e6
     print(f"\n=== ModelScope {repo} ({len(files)} files, {total_mb:.1f} MB) -> {dst} ===", flush=True)
     dst.mkdir(parents=True, exist_ok=True)
@@ -301,6 +371,13 @@ def _install_opus_ct2(hf_repo: str, out_dir: Path) -> None:
         print(f"  [skip] {out_dir}", flush=True)
         return
     print(f"\n=== Convert {hf_repo} -> CTranslate2 INT8 ({out_dir}) ===", flush=True)
+    try:
+        import torch  # noqa: F401
+    except Exception as exc:
+        raise RuntimeError(
+            "Converting Helsinki-NLP Opus-MT to CTranslate2 requires PyTorch. "
+            "Install it once with: pip install torch"
+        ) from exc
     import ctranslate2
     from transformers import AutoTokenizer
 
@@ -342,7 +419,13 @@ def download_one(spec: ModelSpec, dest: Path, *, source_mode: str = "auto") -> P
     raise ValueError(f"Unsupported model kind: {spec.kind}")
 
 
-def update_config_file(config_path: Path, models_dir: Path, custom_paths: dict[str, Path]) -> None:
+def update_config_file(
+    config_path: Path,
+    models_dir: Path,
+    custom_paths: dict[str, Path],
+    *,
+    preset: str | None = None,
+) -> None:
     data: dict = {}
     if config_path.is_file():
         try:
@@ -354,8 +437,38 @@ def update_config_file(config_path: Path, models_dir: Path, custom_paths: dict[s
     for cfg_key, resolved in custom_paths.items():
         paths[cfg_key] = str(resolved)
     data["paths"] = paths
+
+    if preset in ("macos", "macos_lite") or _is_apple_silicon():
+        hw = data.get("hardware") if isinstance(data.get("hardware"), dict) else {}
+        hw.setdefault("qwen3_asr_threads", _detect_macos_p_cores())
+        data["hardware"] = hw
+    if preset == "macos_lite":
+        mods = data.get("modules") if isinstance(data.get("modules"), dict) else {}
+        mods["enable_qwen3_nmt"] = False
+        data["modules"] = mods
+
     config_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"\n[config] Updated {config_path}", flush=True)
+
+
+def resolve_preset_keys(preset: str, *, apple_silicon: bool | None = None) -> list[str]:
+    use_mlx = _is_apple_silicon() if apple_silicon is None else bool(apple_silicon)
+    core_keys = [k for k, spec in MODEL_REGISTRY.items() if spec.preset == "core"]
+    if preset == "core":
+        return core_keys
+    if preset == "macos":
+        return core_keys + ["eres2net_en", "qwen3_asr", "whisper_mlx", "hymt_mlx", "qwen3_8b_mlx"]
+    if preset == "macos_lite":
+        return core_keys + ["eres2net_en", "qwen3_asr", "whisper_mlx", "hymt_mlx"]
+    if preset == "sota":
+        if use_mlx:
+            return ["eres2net_en", "qwen3_asr", "whisper_mlx", "hymt_mlx", "qwen3_8b_mlx"]
+        return [k for k, spec in MODEL_REGISTRY.items() if spec.preset == "sota"]
+    if preset == "all":
+        if use_mlx:
+            return core_keys + ["eres2net_en", "qwen3_asr", "whisper_mlx", "hymt_mlx", "qwen3_8b_mlx"]
+        return [k for k, spec in MODEL_REGISTRY.items() if spec.preset in ("core", "sota")]
+    return []
 
 
 def print_table() -> None:
@@ -373,9 +486,14 @@ def main() -> None:
     ap.add_argument("--list", action="store_true", help="List all supported models and exit.")
     ap.add_argument(
         "--preset",
-        choices=("core", "sota", "all"),
+        choices=("core", "sota", "all", "macos", "macos_lite"),
         default=None,
-        help="Preset bundle: core (CPU universal), sota (Whisper-OV + Qwen3-ASR + HY-MT1.5 + Qwen3-8B), or all.",
+        help=(
+            "Preset bundle: core (CPU universal), sota (enhanced GPU/CPU), "
+            "all (auto-selects OpenVINO on x86/Windows or MLX Metal on macOS arm64), "
+            "macos (full Apple Silicon MLX stack, >=16 GB RAM), "
+            "macos_lite (Apple Silicon MLX without 8B LLM, 8 GB RAM)."
+        ),
     )
     ap.add_argument(
         "--model",
@@ -416,8 +534,8 @@ def main() -> None:
 
     selected: list[str] = []
     if args.preset:
-        for k, spec in MODEL_REGISTRY.items():
-            if args.preset == "all" or spec.preset == args.preset:
+        for k in resolve_preset_keys(args.preset):
+            if k not in selected:
                 selected.append(k)
     if args.model:
         for k in args.model:
@@ -425,7 +543,7 @@ def main() -> None:
                 selected.append(k)
     if not selected:
         ap.print_help()
-        print("\nTip: run with --list to see all available models, or --preset core / --preset all.")
+        print("\nTip: run with --list to see all available models, or --preset core / --preset all / --preset macos.")
         sys.exit(1)
 
     if args.dest is not None and len(selected) != 1:
@@ -441,7 +559,12 @@ def main() -> None:
         custom_written[spec.config_key] = actual
 
     if args.write_config:
-        update_config_file(Path(args.write_config).expanduser().resolve(), models_dir, custom_written)
+        update_config_file(
+            Path(args.write_config).expanduser().resolve(),
+            models_dir,
+            custom_written,
+            preset=args.preset,
+        )
 
     print("\nAll requested models are ready.", flush=True)
 

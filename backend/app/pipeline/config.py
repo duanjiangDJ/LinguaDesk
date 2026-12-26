@@ -19,12 +19,19 @@ from __future__ import annotations
 
 import json
 import os
+import platform
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "models.config.json"
+
+
+def is_apple_silicon() -> bool:
+    """Return True on macOS arm64 (M1/M2/M3/M4 Apple Silicon)."""
+    return sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64")
 
 
 def _resolve_path(raw: str | os.PathLike[str] | None, base_dir: Path, default_rel: str) -> Path:
@@ -198,6 +205,18 @@ class PipelineConfig:
             int8_cand = resolved_root / "diarization" / "campplus_int8.onnx"
             if int8_cand.is_file():
                 resolved_paths["diarizer"] = int8_cand
+
+        # Auto-discover Apple Silicon MLX checkpoints when OpenVINO IR dirs are absent
+        for key, mlx_rel in (
+            ("asr_en", "asr/whisper-large-v3-turbo-mlx"),
+            ("nmt_fast", "nmt/hy-mt1.5-1.8b-4bit-mlx"),
+            ("nmt_quality", "nmt/qwen3-8b-4bit-mlx"),
+        ):
+            if not (os.environ.get(_ENV_PATH_MAP[key]) or path_overrides.get(key)):
+                if not resolved_paths[key].is_dir():
+                    mlx_cand = resolved_root / mlx_rel
+                    if mlx_cand.is_dir():
+                        resolved_paths[key] = mlx_cand
 
         mod_raw = data.get("modules") if isinstance(data.get("modules"), dict) else {}
         modules = ModuleFlags(

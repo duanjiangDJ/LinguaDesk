@@ -10,19 +10,27 @@ scipy>=1.13.0
 
 # Universal CPU neural runtimes (VAD / Denoiser / Speaker Diarization / Draft ASR & NMT)
 onnxruntime>=1.18.0
-sherpa-onnx>=1.10.0
+sherpa-onnx>=1.12.0
 ctranslate2>=4.3.0
 sentencepiece>=0.2.0
 transformers>=4.44.0
 huggingface-hub>=0.24.0
 
-# Optional Intel OpenVINO acceleration (Whisper-v3-turbo INT4 / HY-MT1.5 / Qwen3-8B)
-# Works on Intel Arc GPU and falls back to CPU on x86_64 machines.
-openvino>=2025.0.0
-openvino-genai>=2025.0.0
+# Intel OpenVINO acceleration (Whisper-v3-turbo INT4 / HY-MT1.5 / Qwen3-8B)
+# Used on Windows / Linux (Intel Arc GPU with automatic CPU fallback).
+openvino>=2025.0.0; sys_platform != "darwin"
+openvino-genai>=2025.0.0; sys_platform != "darwin"
 
-# Windows native system audio loopback (WASAPI); skipped automatically on macOS/Linux
+# Apple Silicon MLX Metal GPU acceleration (macOS arm64: M1 / M2 / M3 / M4)
+mlx>=0.22.0; sys_platform == "darwin" and platform_machine == "arm64"
+mlx-lm>=0.21.0; sys_platform == "darwin" and platform_machine == "arm64"
+mlx-whisper>=0.4.0; sys_platform == "darwin" and platform_machine == "arm64"
+
+# Native system audio loopback helpers
+# Windows: WASAPI loopback via pyaudiowpatch
 pyaudiowpatch>=0.2.12; sys_platform == "win32"
+# macOS: CoreAudio Process Tap (built via scripts/build_macos_tap.sh) + virtual device fallback
+sounddevice>=0.5.0; sys_platform == "darwin"
 
 # Testing
 pytest>=8.0.0

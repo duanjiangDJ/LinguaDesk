@@ -8,7 +8,7 @@ Offline bidirectional Chinese↔English real-time speech transcription, speaker 
 
 ## Key Features
 
-- **Real-Time Bilingual Transcription & Translation**: Supports native Windows system loopback capture (WASAPI), microphone input, and `.wav` file import with automatic ZH/EN & code-switched detection and bidirectional translation.
+- **Real-Time Bilingual Transcription & Translation**: Supports native system loopback capture (Windows WASAPI & macOS 14.2+ CoreAudio Process Tap / BlackHole), microphone input, and `.wav` file import with automatic ZH/EN & code-switched detection and bidirectional translation.
 - **Online Speaker Diarization**: Dual-backbone parallel speaker embeddings (`3D-Speaker CAM++ FP32` + `ERes2Net-EN`) with two-stage no-pause change-point detection, online minor-cluster consolidation, speaker renaming, filtering, and deletion.
 - **Inline Editing & Incremental Re-Translation**: Click directly into any source or translated text to edit; supports upward segment merging, deletion, and an immutable revision ledger.
 - **Keyword Recognition & Keyword Translation**: Configure custom proper nouns / names for ASR biasing and fixed term translations protected via Aho-Corasick sentinels.
@@ -27,17 +27,18 @@ Each pipeline stage is decoupled behind a unified configuration layer ([`backend
 | On-Demand Neural Denoiser | `backend/app/pipeline/operators.py` | GTCRN ONNX | `modules.enable_gtcrn` / `paths.denoiser` | Yes |
 | Speaker Diarization (Primary + Secondary) | `backend/app/pipeline/diarization.py` | 3D-Speaker CAM++ FP32 + ERes2Net-EN | `modules.enable_diarization`, `enable_dual_speaker_ensemble` / `paths.diarizer`, `paths.diarizer_secondary` | Yes (graceful single-backbone fallback) |
 | Streaming Draft ASR | `backend/app/pipeline/asr.py` | SenseVoiceSmall INT8 | `paths.asr_draft` | Required (CPU lightweight tier) |
-| High-Accuracy English ASR | `backend/app/pipeline/asr_whisper_ov.py` | Whisper-large-v3-turbo INT4 (OpenVINO) | `modules.enable_whisper_ov` / `paths.asr_en` | Yes (falls back to SenseVoice) |
+| High-Accuracy English ASR | `asr_whisper_ov.py` / `asr_whisper_mlx.py` | Whisper-large-v3-turbo (OpenVINO INT4 / Apple MLX Metal) | `modules.enable_whisper_ov` / `paths.asr_en` | Yes (falls back to SenseVoice) |
 | High-Accuracy ZH / Code-Switched ASR | `backend/app/pipeline/asr_qwen3.py` | Qwen3-ASR 0.6B INT8 | `modules.enable_qwen3_asr` / `paths.asr_zh` | Yes (falls back to SenseVoice) |
 | Streaming Draft NMT | `backend/app/pipeline/nmt.py` | Opus-MT ZH↔EN CT2 INT8 | `paths.nmt_draft_zh_en`, `paths.nmt_draft_en_zh` | Required (CPU lightweight tier) |
-| Fast Neural NMT (ZH→EN & short EN→ZH) | `backend/app/pipeline/nmt_hymt.py` | HY-MT1.5-1.8B INT4 (OpenVINO) | `modules.enable_hymt` / `paths.nmt_fast` | Yes (falls back to Opus-MT) |
-| Long Complex EN→ZH NMT | `backend/app/pipeline/nmt_hymt.py` | Qwen3-8B INT4 (OpenVINO) | `modules.enable_qwen3_nmt` / `paths.nmt_quality` | Yes (falls back to HY-MT / Opus-MT) |
+| Fast Neural NMT (ZH→EN & short EN→ZH) | `nmt_hymt.py` / `nmt_mlx.py` | HY-MT1.5-1.8B (OpenVINO INT4 / Apple MLX 4-bit) | `modules.enable_hymt` / `paths.nmt_fast` | Yes (falls back to Opus-MT) |
+| Long Complex EN→ZH NMT | `nmt_hymt.py` / `nmt_mlx.py` | Qwen3-8B (OpenVINO INT4 / Apple MLX 4-bit) | `modules.enable_qwen3_nmt` / `paths.nmt_quality` | Yes (falls back to HY-MT / Opus-MT) |
 
 ### Recommended Assembly Presets
 
 - **Lightweight Universal CPU (`--preset core`, ~464 MB disk / ~1.01 GB RAM)**: Runs on any 8 GB laptop with no GPU required. Disable `enable_whisper_ov`, `enable_qwen3_asr`, `enable_hymt`, and `enable_qwen3_nmt` in `models.config.json`.
 - **Balanced Bilingual CPU (`--preset core` + `--model qwen3_asr eres2net_en`, ~1.48 GB disk / ~2.06 GB RAM)**: Strong Chinese/English recognition and dual-backbone speaker diarization on CPU-only machines.
-- **Full Heterogeneous Stack (`--preset all`, ~7.89 GB disk / ~8.67 GB unified RAM)**: Designed for Intel Core Ultra + Intel Arc GPU (≥ 16 GB RAM, 32 GB recommended).
+- **Full Intel Heterogeneous Stack (`--preset all`, ~7.89 GB disk / ~8.67 GB unified RAM)**: Designed for Windows / Linux with Intel Core Ultra + Intel Arc GPU (≥ 16 GB RAM, 32 GB recommended).
+- **Full Apple Silicon Metal Stack (`--preset macos` for ≥ 16 GB Mac, or `--preset macos_lite` for 8 GB Mac)**: Native MLX Metal GPU acceleration on M1/M2/M3/M4 Macs (`Whisper-large-v3-turbo`, `HY-MT1.5-1.8B-4bit`, `Qwen3-8B-4bit`) plus native macOS 14.2+ CoreAudio system audio loopback.
 
 ---
 
@@ -53,14 +54,32 @@ Each pipeline stage is decoupled behind a unified configuration layer ([`backend
 ### 2. Hardware / OS-Specific Optimizations (With Automatic Fallbacks)
 | Optimization | Target Environment | Fallback & Tuning Notes |
 |---|---|---|
-| **Native Windows WASAPI System Loopback** | Windows only (`pyaudiowpatch`) | Automatically hidden on macOS / Linux; microphone and `.wav` import remain available. |
-| **OpenVINO GPU INT4 + `KV_CACHE_PRECISION=u8` + `.ov_cache`** | Intel Arc iGPU/dGPU + OpenVINO GenAI | Automatically falls back to CPU if no Intel GPU is present. On CPU-only hosts, disable `enable_qwen3_nmt` (and optionally `enable_hymt` / `enable_whisper_ov`) and set `hardware.device_nmt` to `"CPU"`. |
-| **`Qwen3-ASR 0.6B` P-Core Thread Pinning (`qwen3_asr_threads = 5`)** | Intel Core Ultra hybrid P/E-core CPUs | Prevents synchronization stalls on slower E-cores (3.4× faster than 10 threads on Ultra 7 255H). On homogeneous desktop CPUs (Ryzen / Xeon / Apple Silicon), increase `hardware.qwen3_asr_threads` (e.g. `6`–`8`). |
-| **Compiled Graph Cache (`models/.ov_cache/`)** | Bound to local GPU driver & OpenVINO version | Delete `.ov_cache/` after driver upgrades or machine migration to rebuild automatically. |
+| **Native System Audio Loopback** | Windows (`pyaudiowpatch` WASAPI) & macOS 14.2+ (CoreAudio Process Tap, zero virtual drivers) | On macOS 13 or custom setups, automatically detects BlackHole / Loopback / Soundflower via `sounddevice`. Hidden on Linux; microphone and `.wav` import always work. |
+| **Apple Silicon MLX Metal GPU (`mlx-whisper` + `mlx-lm`)** | macOS arm64 (M1 / M2 / M3 / M4) | Automatically runs `Whisper-large-v3-turbo`, `HY-MT1.5-1.8B-4bit`, and `Qwen3-8B-4bit` on Metal GPU unified memory. Use `--preset macos_lite` on 8 GB Macs to skip the 8B LLM. |
+| **OpenVINO GPU INT4 + `KV_CACHE_PRECISION=u8` + `.ov_cache`** | Windows / Linux with Intel Arc iGPU/dGPU + OpenVINO GenAI | Automatically falls back to CPU if no Intel GPU is present. On CPU-only hosts, disable `enable_qwen3_nmt` (and optionally `enable_hymt` / `enable_whisper_ov`) and set `hardware.device_nmt` to `"CPU"`. |
+| **`Qwen3-ASR 0.6B` P-Core Thread Pinning (`qwen3_asr_threads = 5`)** | Intel Core Ultra hybrid P/E-core CPUs | Prevents synchronization stalls on slower E-cores (3.4× faster than 10 threads on Ultra 7 255H). On Apple Silicon Macs, `--write-config` auto-detects performance cores (`4` on base M2, `6`–`8` on M2 Pro/Max). |
+| **Compiled Graph Cache (`models/.ov_cache/`)** | Bound to local Intel GPU driver & OpenVINO version | Delete `.ov_cache/` after driver upgrades or machine migration to rebuild automatically. |
 
 ---
 
 ## Quick Start
+
+### macOS (Apple Silicon M1 / M2 / M3 / M4) — One-Command Setup
+
+Requires macOS 14.2+ (for zero-driver system audio loopback), Python 3.10+, Node.js 18+, and Xcode Command Line Tools (`xcode-select --install`).
+
+```bash
+# 1. Install dependencies, compile native CoreAudio Tap helper, build UI, and download MLX models
+#    (auto-selects --preset macos for >=16 GB RAM, or --preset macos_lite for 8 GB RAM)
+bash scripts/setup_macos.sh
+
+# 2. Launch LinguaDesk (serves UI at http://127.0.0.1:8000)
+bash scripts/start_app.sh
+```
+
+> On first click of **System Audio Loopback**, grant permission in **System Settings → Privacy & Security → Screen & System Audio Recording** for your terminal app / `LinguaDesk Audio Tap`. On macOS 13, install [BlackHole 2ch](https://existential.audio/blackhole/) and it will be detected automatically.
+
+### Windows / Linux Manual Setup
 
 ### 1. Install Backend Dependencies (Python 3.10+)
 
@@ -117,10 +136,16 @@ cd ..
 python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Or on Windows PowerShell:
+Or on Windows PowerShell / macOS & Linux bash:
 
 ```powershell
+# Windows
 .\scripts\start_app.ps1
+```
+
+```bash
+# macOS / Linux
+bash scripts/start_app.sh
 ```
 
 Open `http://127.0.0.1:8000` in your browser.

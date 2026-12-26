@@ -1054,13 +1054,47 @@ def _get_ov_translator(
     return None
 
 
+def _get_mlx_translator(
+    model_dir: Path,
+    rel_candidates: Sequence[str],
+    *,
+    explicit_path: Path | None = None,
+) -> Any:
+    cand = None
+    try:
+        from .nmt_mlx import MlxLlmTranslator
+
+        if explicit_path is not None and MlxLlmTranslator._looks_like_mlx_lm(explicit_path):
+            cand = explicit_path
+        else:
+            for rel in rel_candidates:
+                p = model_dir / rel
+                if MlxLlmTranslator._looks_like_mlx_lm(p):
+                    cand = p
+                    break
+        if cand is None:
+            return None
+        key = f"mlx:{cand.resolve()}"
+        with _HYMT_LOCK:
+            cached = _HYMT_CACHE.get(key)
+            if cached is not None:
+                return cached
+            engine = MlxLlmTranslator(model_dir=cand)
+            if engine.available:
+                _HYMT_CACHE[key] = engine
+                return engine
+    except Exception:
+        pass
+    return None
+
+
 def _get_hymt(
     model_dir: Path,
     *,
     explicit_path: Path | None = None,
     device_preference: tuple[str, ...] = ("GPU", "CPU"),
 ) -> Any:
-    return _get_ov_translator(
+    ov = _get_ov_translator(
         model_dir,
         (
             "nmt/hy-mt1.5-7b-int4-ov",
@@ -1071,6 +1105,19 @@ def _get_hymt(
         explicit_path=explicit_path,
         device_preference=device_preference,
     )
+    if ov is not None:
+        return ov
+    return _get_mlx_translator(
+        model_dir,
+        (
+            "nmt/hy-mt1.5-7b-4bit-mlx",
+            "hy-mt1.5-7b-4bit-mlx",
+            "nmt/hy-mt1.5-1.8b-4bit-mlx",
+            "hy-mt1.5-1.8b-4bit-mlx",
+            "nmt/hy-mt1.5-1.8b-mlx",
+        ),
+        explicit_path=explicit_path,
+    )
 
 
 def _get_qwen3_nmt(
@@ -1079,7 +1126,7 @@ def _get_qwen3_nmt(
     explicit_path: Path | None = None,
     device_preference: tuple[str, ...] = ("GPU", "CPU"),
 ) -> Any:
-    return _get_ov_translator(
+    ov = _get_ov_translator(
         model_dir,
         (
             "nmt/qwen3-8b-int4-ov",
@@ -1087,6 +1134,17 @@ def _get_qwen3_nmt(
         ),
         explicit_path=explicit_path,
         device_preference=device_preference,
+    )
+    if ov is not None:
+        return ov
+    return _get_mlx_translator(
+        model_dir,
+        (
+            "nmt/qwen3-8b-4bit-mlx",
+            "qwen3-8b-4bit-mlx",
+            "nmt/qwen3-8b-mlx",
+        ),
+        explicit_path=explicit_path,
     )
 
 

@@ -30,7 +30,18 @@ export class MicStreamer {
         return;
       }
 
-      const ctx = new AudioContext({ sampleRate: 16000 });
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) {
+        throw new Error('当前浏览器不支持 WebAudio');
+      }
+      let ctx: AudioContext;
+      try {
+        ctx = new AudioCtx({ sampleRate: 16000 });
+      } catch {
+        ctx = new AudioCtx();
+      }
       await ctx.resume();
       if (gen !== this.generation) {
         acquired.forEach((s) => s.getTracks().forEach((t) => t.stop()));
